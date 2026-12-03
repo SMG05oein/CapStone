@@ -1,0 +1,16 @@
+# Custom focus dataset for YOLO11-seg / detect
+# Classes intended for Capstone sidewalk guidance
+
+path: .
+train: images/train
+val: images/val
+
+# Prefer YOLO11-seg for braille_block (polygon along the strip).
+# person/bicycle/motorcycle/kickboard/street_lamp can use detect or seg.
+names:
+  0: braille_block
+  1: person
+  2: bicycle
+  3: motorcycle
+  4: kickboard
+  5: street_lamp

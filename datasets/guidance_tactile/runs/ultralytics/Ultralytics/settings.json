@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "C:\\Users\\Lee\\Desktop\\Capstone\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "0890e9f4dc68b65afe48df4ffdaca99bad719bf7022d5a02d56d511ba957be1a",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}

@@ -1,0 +1,37 @@
+# secrets / env
+.env
+.env.local
+*.pem
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.envrc
+
+# IDE
+.idea/
+.vscode/
+.cursor/
+
+# weights / datasets / media (too large for git)
+*.pt
+*.onnx
+*.engine
+weights/
+raw_videos/
+data/
+datasets/**/weights/
+datasets/**/images/
+datasets/**/labels/
+preview_cases/
+preview_*.jpg
+*_preview.jpg
+*.npy
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store

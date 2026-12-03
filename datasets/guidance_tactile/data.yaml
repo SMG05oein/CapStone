@@ -1,0 +1,8 @@
+train: images/train
+val: images/val
+
+names:
+  0: tactile_directional
+  1: tactile_warning
+  2: crosswalk
+  3: streetlight

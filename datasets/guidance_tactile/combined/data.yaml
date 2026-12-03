@@ -1,0 +1,12 @@
+path: C:/Users/Lee/Desktop/Capstone/datasets/guidance_tactile/combined
+train: images/train
+val: images/val
+names:
+  0: tactile_directional
+  1: tactile_warning
+  2: crosswalk
+  3: streetlight
+  4: stairs
+  5: kickboard
+  6: bicycle
+  7: planter
