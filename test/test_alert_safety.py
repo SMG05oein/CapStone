@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "Back"), str(ROOT / "Edge")]
 
 import client  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
+import numpy as np  # noqa: E402
 
 
 class FakeMotor:
@@ -67,6 +69,30 @@ class BackendTest(unittest.TestCase):
         gaps = [b - a for a, b in zip(times, times[1:])][:4]
         for got, want in zip(gaps, (0.4, 0.2, 0.4, 0.5)):
             self.assertAlmostEqual(got, want, delta=0.1)
+
+
+class FrameTest(unittest.TestCase):
+    def test_only_recent_small_jpeg_is_served(self):
+        api = TestClient(main.app)
+        main.latest_frame = None
+        self.assertEqual(api.get("/api/v1/frame").status_code, 404)
+        self.assertEqual(api.post("/api/v1/frame", content=b"<script>").status_code, 415)
+        big = b"\xff\xd8" + bytes(main.MAX_FRAME_BYTES)
+        self.assertEqual(api.post("/api/v1/frame", content=big).status_code, 413)
+        self.assertEqual(api.post("/api/v1/frame", content=b"\xff\xd8ok").status_code, 200)
+        self.assertEqual(api.get("/api/v1/frame").content, b"\xff\xd8ok")
+        main.latest_frame = (main.latest_frame[0], time.monotonic() - 4)
+        self.assertEqual(api.get("/api/v1/frame").status_code, 404)
+
+    def test_edge_uploads_resized_jpeg_at_interval(self):
+        detector = client.EdgeDetector(backend_url="http://pi:8000/api/v1/alerts")
+        with mock.patch.object(client.requests, "post") as post:
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            detector.send_frame(frame)
+            detector.send_frame(frame)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.args[0], "http://pi:8000/api/v1/frame")
+        self.assertTrue(post.call_args.kwargs["data"].startswith(b"\xff\xd8"))
 
 
 class EdgeResendTest(unittest.TestCase):

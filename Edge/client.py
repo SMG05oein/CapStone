@@ -88,6 +88,11 @@ class EdgeDetector:
         self.attempted = False
         self.direction: Optional[str] = None
 
+        # Dashboard camera view
+        self.frame_url = backend_url.rsplit("/", 1)[0] + "/frame"
+        self.frame_interval = 0.3
+        self.last_frame_time = 0.0
+
         # Ollama LLM integration settings
         self.ollama_url = "http://localhost:11434/api/generate"
         self.ollama_model = "qwen2.5-coder:7b"
@@ -169,6 +174,29 @@ class EdgeDetector:
             return False
         finally:
             self.last_attempt_time = time.monotonic()
+
+    def send_frame(self, frame):
+        """Uploads the annotated frame for the dashboard, at most every frame_interval seconds."""
+        if time.monotonic() - self.last_frame_time < self.frame_interval:
+            return
+        self.last_frame_time = time.monotonic()
+
+        height, width = frame.shape[:2]
+        if width > 640:
+            frame = cv2.resize(frame, (640, round(height * 640 / width)))
+        ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if not ok:
+            return
+        try:
+            requests.post(
+                self.frame_url,
+                data=jpeg.tobytes(),
+                headers={"Content-Type": "image/jpeg"},
+                timeout=self.request_timeout,
+            )
+        except requests.exceptions.RequestException as exc:
+            # The picture is optional; alerts already report network trouble
+            logger.debug(f"Frame upload failed: {exc}")
 
     def process_detection_result(
         self,
@@ -286,7 +314,9 @@ class EdgeDetector:
             logger.warning(f"No usable tactile model at {TACTILE_MODEL}; direction guidance is off.")
         guidance = TactileGuidance()
 
-        logger.info("Starting detection loop. Press 'q' to stop.")
+        headless = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
+        logger.info("Starting detection loop. " + ("Ctrl+C to stop." if headless else "Press 'q' to stop."))
+        frames, since = 0, time.monotonic()
         try:
             while cap.isOpened():
                 ret, frame = cap.read()
@@ -352,6 +382,16 @@ class EdgeDetector:
                         2,
                     )
 
+                self.send_frame(display_frame)
+
+                frames += 1
+                if time.monotonic() - since >= 10:
+                    logger.info(f"Processing {frames / (time.monotonic() - since):.1f} frames/s")
+                    frames, since = 0, time.monotonic()
+
+                if headless:
+                    continue
+
                 if self.current_llm_guidance:
                     h, w = display_frame.shape[:2]
                     overlay = display_frame.copy()
@@ -374,7 +414,8 @@ class EdgeDetector:
             logger.info("Detection loop interrupted by user.")
         finally:
             cap.release()
-            cv2.destroyAllWindows()
+            if not headless:
+                cv2.destroyAllWindows()
             self.direction = None
             try:
                 self.send_alert_to_backend(status="CLEAR", detail="Edge client terminated")
@@ -390,4 +431,4 @@ if __name__ == "__main__":
         lost_grace_frames=5,
         clear_frames_threshold=15,
     )
-    detector.run_inference_loop()
+    detector.run_inference_loop(yolo_model_path=os.getenv("YOLO_MODEL", "yolo11s.pt"))

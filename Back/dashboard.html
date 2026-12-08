@@ -16,6 +16,8 @@
   dt, dd { margin: 0; padding: .6rem 0; border-bottom: 1px solid var(--line); }
   dd { text-align: right; font-variant-numeric: tabular-nums; }
   #link { font-weight: 700; }
+  #cam { display: block; width: 100%; border-radius: .5rem; }
+  #cam[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -29,6 +31,8 @@
   <dt>점자블록 방향</dt><dd id="direction">-</dd>
   <dt>마지막 수신</dt><dd id="age">-</dd>
 </dl>
+<img id="cam" alt="인식 결과가 표시된 카메라 화면" hidden>
+<p id="camState">카메라 신호 없음</p>
 <script>
   const PATTERN = { OBSTACLE: "장애물", LEFT: "← 왼쪽", RIGHT: "오른쪽 →" };
   const STATUS = { ALERT: "장애물 감지", TRACKING_LOST: "추적 놓침", CLEAR: "장애물 없음" };
@@ -65,6 +69,26 @@
     setTimeout(poll, 500);
   }
   poll();
+
+  async function camera() {
+    const cam = document.getElementById("cam");
+    let ok = false;
+    try {
+      const res = await fetch("/api/v1/frame", { cache: "no-store", signal: AbortSignal.timeout(1500) });
+      if (res.ok) {
+        const old = cam.src;
+        cam.src = URL.createObjectURL(await res.blob());
+        if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+        ok = true;
+      }
+    } catch {
+      // The status panel above already reports a lost server
+    }
+    cam.hidden = !ok;
+    show("camState", ok ? "" : "카메라 신호 없음");
+    setTimeout(camera, ok ? 300 : 1000);
+  }
+  camera();
 </script>
 </body>
 </html>

@@ -13,8 +13,8 @@ import threading
 import time
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -23,6 +23,19 @@ from core.DatabaseConnect import get_db
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("back_server")
+
+
+class QuietPolling(logging.Filter):
+    """Drops access log lines for endpoints hit several times a second (spares the SD card)."""
+
+    def filter(self, record):
+        args = record.args
+        if not isinstance(args, tuple) or len(args) < 3:
+            return True
+        return str(args[2]).split("?")[0] not in ("/api/v1/health", "/api/v1/frame")
+
+
+logging.getLogger("uvicorn.access").addFilter(QuietPolling())
 
 class AlertStatus(str, Enum):
     ALERT = "ALERT"
@@ -157,6 +170,32 @@ app = FastAPI(
 
 # Most recent edge signal, shown by the dashboard
 last_alert: Optional[dict] = None
+
+
+# Latest camera picture as (jpeg, received time); kept in memory only
+latest_frame: Optional[tuple] = None
+MAX_FRAME_BYTES = 1_000_000
+
+
+@app.post("/api/v1/frame")
+async def receive_frame(request: Request):
+    global latest_frame
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_FRAME_BYTES:
+            raise HTTPException(status_code=413, detail="Frame too large")
+    if not data.startswith(b"\xff\xd8"):
+        raise HTTPException(status_code=415, detail="JPEG required")
+    latest_frame = (bytes(data), time.monotonic())
+    return {"success": True}
+
+
+@app.get("/api/v1/frame")
+def get_frame():
+    if not latest_frame or time.monotonic() - latest_frame[1] > 3:
+        raise HTTPException(status_code=404, detail="No recent frame")
+    return Response(latest_frame[0], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/")

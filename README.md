@@ -128,6 +128,9 @@
 ### 상태 웹 화면 (`GET /`)
 `http://<라즈베리파이_IP>:8000/`에 접속하면 진동 패턴, 부저 켜짐 여부, 감지 상태를 0.5초마다 갱신해 보여줍니다. 읽기 전용입니다.
 
+### 카메라 화면 (`POST /api/v1/frame`, `GET /api/v1/frame`)
+엣지가 약 0.3초마다 인식 결과를 그린 JPEG를 보내고, 상태 웹 화면이 이를 보여줍니다. 최신 한 장만 메모리에 보관하며(1MB 이하), 3초가 지나면 404를 반환합니다. 로그인이 없으므로 같은 네트워크의 사용자는 영상을 볼 수 있습니다.
+
 ### 3.3 진동 수동 강제 정지 (`POST /api/v1/vibration/stop`)
 긴급 상황 시 진동을 즉각 중지하는 오버라이드 엔드포인트입니다.
 
@@ -185,6 +188,21 @@
 ### 실제 디바이스 배포 (Production)
 - **라즈베리파이 (Back)**: `systemd` 서비스(`walking-aid-back.service`)로 등록하여 부팅 시 8000번 포트에서 자동 실행되도록 설정하고, 진동 모터는 GPIO에 직접 연결하지 말고 드라이버 회로를 거쳐 결합합니다. `.env`에 `VIBRATION_PIN=<BCM 핀 번호>`를 넣어야 모터가 구동되며, 없으면 로그만 남습니다.
 - **젯슨나노 (Edge)**: 환경변수 `BACKEND_URL=http://<라즈베리파이_IP>:8000`을 지정해 `client.py`를 실행하고(미지정 시 `localhost`), 자동 실행 데몬으로 등록합니다.
+
+### 라즈베리파이 한 대에서 전부 실행 (파이에 카메라 연결)
+최초 1회 설치:
+```bash
+cd /home/mrlee/Capstone_Design/Edge
+python3 -m venv venv
+venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+venv/bin/pip install -r requirements.txt
+```
+실행:
+```bash
+cd /home/mrlee/Capstone_Design/Edge
+YOLO_MODEL=yolo11n.pt venv/bin/python client.py
+```
+모니터가 없으면 창 없이 동작하며, 화면은 `http://<라즈베리파이_IP>:8000/`에서 봅니다.
 
 ---
 
