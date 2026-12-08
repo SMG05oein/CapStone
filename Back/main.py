@@ -83,6 +83,7 @@ class VibrationController:
         self.motor = motor
         self.pattern: Optional[str] = None
         self.is_on = False
+        self.muted = False  # silences the output only; patterns keep running
         self.last_update_time = 0.0
         self.safety_timeout = safety_timeout_seconds
         self._deadline = 0.0
@@ -125,6 +126,7 @@ class VibrationController:
             "is_active": self.pattern is not None,
             "pattern": self.pattern,
             "is_on": self.is_on,
+            "muted": self.muted,
             "last_update_time": self.last_update_time,
         }
 
@@ -133,8 +135,17 @@ class VibrationController:
             return
         self.is_on = on
         logger.info(f"Motor {'ON' if on else 'OFF'}")
+        self._apply()
+
+    def _apply(self):
         if self.motor:
-            self.motor.on() if on else self.motor.off()
+            self.motor.on() if self.is_on and not self.muted else self.motor.off()
+
+    def set_muted(self, muted: bool):
+        with self._cond:
+            self.muted = muted
+            logger.info(f"Output {'MUTED' if muted else 'UNMUTED'}")
+            self._apply()
 
     def _run(self):
         with self._cond:
@@ -314,6 +325,16 @@ def receive_alert(payload: AlertPayload):
 
     else:
         raise HTTPException(status_code=400, detail="Unknown alert status")
+
+
+class MutePayload(BaseModel):
+    muted: bool
+
+
+@app.post("/api/v1/vibration/mute")
+def mute_vibration(payload: MutePayload):
+    vibration_ctrl.set_muted(payload.muted)
+    return {"success": True, "muted": vibration_ctrl.muted}
 
 
 @app.post("/api/v1/vibration/stop")

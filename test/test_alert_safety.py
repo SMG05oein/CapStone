@@ -78,6 +78,22 @@ class BackendTest(unittest.TestCase):
             ctrl.set_pattern(None, "manual_stop_request")
             self.assertFalse(ctrl.is_on)
 
+    def test_mute_silences_output_but_keeps_the_pattern(self):
+        motor = FakeMotor()
+        ctrl = main.VibrationController(motor=motor)
+        ctrl.set_pattern("LEFT")
+        time.sleep(0.1)
+        ctrl.set_muted(True)
+        self.assertFalse(motor.events[-1][1])
+        before = len(motor.events)
+        time.sleep(1.6)  # a full LEFT cycle
+        self.assertEqual(ctrl.pattern, "LEFT")
+        self.assertFalse(any(on for _, on in motor.events[before:]))
+        ctrl.set_pattern("LEFT")
+        ctrl.set_muted(False)
+        self.assertTrue(motor.events[-1][1] == ctrl.is_on)
+        ctrl.set_pattern(None)
+
     def test_dashboard_page_and_last_alert(self):
         main.receive_alert(main.AlertPayload(status="ALERT", obstacle_type="chair", direction="LEFT"))
         state = main.health_check()

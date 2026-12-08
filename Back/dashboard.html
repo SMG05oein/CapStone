@@ -16,6 +16,7 @@
   dt, dd { margin: 0; padding: .6rem 0; border-bottom: 1px solid var(--line); }
   dd { text-align: right; font-variant-numeric: tabular-nums; }
   #link { font-weight: 700; }
+  #mute { width: 100%; min-height: 3rem; margin-top: 1rem; font: inherit; font-weight: 700; cursor: pointer; }
   #cam { display: block; width: 100%; border-radius: .5rem; }
   #cam[hidden] { display: none; }
 </style>
@@ -24,6 +25,7 @@
 <h1>보행 보조 상태</h1>
 <p id="link" role="status">연결 중</p>
 <p id="pattern" aria-live="assertive">-</p>
+<button id="mute" type="button" disabled>부저 소리 끄기</button>
 <dl>
   <dt>부저</dt><dd id="motor">-</dd>
   <dt>감지 상태</dt><dd id="status">-</dd>
@@ -44,6 +46,22 @@
     if (el.textContent !== text) el.textContent = text;
   }
 
+  let muted = false;
+  const muteButton = document.getElementById("mute");
+  muteButton.addEventListener("click", async () => {
+    muteButton.disabled = true;
+    try {
+      await fetch("/api/v1/vibration/mute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ muted: !muted }),
+        signal: AbortSignal.timeout(1500),
+      });
+    } catch {
+      // The next poll shows the real state and re-enables the button
+    }
+  });
+
   async function poll() {
     try {
       const res = await fetch("/api/v1/health", { cache: "no-store", signal: AbortSignal.timeout(1500) });
@@ -52,7 +70,10 @@
       show("link", "서버 연결됨");
       document.getElementById("pattern").dataset.p = vibration.pattern ?? "";
       show("pattern", PATTERN[vibration.pattern] ?? "정지");
-      show("motor", vibration.is_on ? "켜짐" : "꺼짐");
+      muted = vibration.muted;
+      muteButton.disabled = false;
+      show("mute", muted ? "부저 소리 켜기" : "부저 소리 끄기");
+      show("motor", muted ? "소리 꺼짐" : vibration.is_on ? "켜짐" : "꺼짐");
       // The edge repeats obstacle and direction signals, so silence past 2s means they are stale
       const stale = alert && alert.age > 2 && (alert.status === "ALERT" || alert.direction);
       const live = stale ? null : alert;
@@ -63,6 +84,7 @@
     } catch {
       // Stale values would look live, so blank them
       show("link", "서버 연결 끊김");
+      muteButton.disabled = true;
       document.getElementById("pattern").dataset.p = "";
       for (const id of ["pattern", "motor", "status", "obstacle", "direction", "age"]) show(id, "-");
     }
