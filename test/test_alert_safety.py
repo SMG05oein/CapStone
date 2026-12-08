@@ -39,6 +39,7 @@ class BackendTest(unittest.TestCase):
     def test_obstacle_outranks_direction(self):
         alert("ALERT", "LEFT")
         self.assertEqual(main.vibration_ctrl.pattern, "OBSTACLE")
+        main.vibration_ctrl.set_pattern(None)
         alert("CLEAR", "LEFT")
         self.assertEqual(main.vibration_ctrl.pattern, "LEFT")
         alert("TRACKING_LOST", "RIGHT")
@@ -46,6 +47,34 @@ class BackendTest(unittest.TestCase):
         alert("CLEAR")
         self.assertIsNone(main.vibration_ctrl.pattern)
         self.assertFalse(main.vibration_ctrl.is_on)
+
+    def test_obstacle_buzz_finishes_after_target_is_lost(self):
+        short = {"OBSTACLE": ((True, 1.0), (False, 0.3))}
+        with mock.patch.dict(main.PATTERNS, short):
+            for after in (None, "LEFT"):
+                motor = FakeMotor()
+                ctrl = main.VibrationController(safety_timeout_seconds=0.4, motor=motor)
+                ctrl.set_pattern("OBSTACLE")
+                time.sleep(0.2)
+                ctrl.release(after, "TRACKING_LOST")
+                time.sleep(0.5)  # past the silence timeout, still inside the buzz
+                self.assertEqual((ctrl.pattern, ctrl.is_on), ("OBSTACLE", True))
+                time.sleep(0.5)
+                self.assertEqual(ctrl.pattern, after)
+                if after is None:
+                    self.assertAlmostEqual(motor.events[-1][0] - motor.events[0][0], 1.0, delta=0.1)
+                ctrl.set_pattern(None)
+
+            ctrl = main.VibrationController(safety_timeout_seconds=5)
+            ctrl.set_pattern("OBSTACLE")
+            time.sleep(1.15)  # in the rest between buzzes
+            ctrl.release(None, "CLEAR")
+            self.assertIsNone(ctrl.pattern)
+
+            ctrl.set_pattern("OBSTACLE")
+            ctrl.release(None, "CLEAR")
+            ctrl.set_pattern(None, "manual_stop_request")
+            self.assertFalse(ctrl.is_on)
 
     def test_dashboard_page_and_last_alert(self):
         main.receive_alert(main.AlertPayload(status="ALERT", obstacle_type="chair", direction="LEFT"))

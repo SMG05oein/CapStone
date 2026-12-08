@@ -86,21 +86,39 @@ class VibrationController:
         self.last_update_time = 0.0
         self.safety_timeout = safety_timeout_seconds
         self._deadline = 0.0
+        self._block_end = 0.0  # end of the current obstacle buzz
+        self._pending = None  # (pattern,) to switch to when that buzz ends
         self._cond = threading.Condition()
         threading.Thread(target=self._run, daemon=True).start()
 
     def set_pattern(self, name: Optional[str], reason: str = "signal"):
         """Starts, keeps alive or (name=None) stops a pattern; repeats do not restart it."""
         with self._cond:
+            self._pending = None
             if name:
                 self._deadline = time.monotonic() + self.safety_timeout
                 self.last_update_time = time.time()
             if name != self.pattern:
                 self.pattern = name
+                if name == "OBSTACLE":
+                    self._block_end = time.monotonic() + PATTERNS[name][0][1]
                 logger.info(f"Vibration pattern: {name or 'STOPPED'} (reason: {reason})")
                 if not name:
                     self._drive(False)
                 self._cond.notify()
+
+    def release(self, name: Optional[str], reason: str):
+        """Applies a non-obstacle signal, but lets a running obstacle buzz finish first.
+
+        Detection often drops out for a moment, which would cut the buzz short.
+        """
+        with self._cond:
+            if self.pattern == "OBSTACLE" and time.monotonic() < self._block_end:
+                self._pending = (name,)
+                self._deadline = self._block_end  # the edge is alive, so no silence timeout
+                self._cond.notify()
+            else:
+                self.set_pattern(name, reason)
 
     def get_state(self) -> dict:
         return {
@@ -128,9 +146,15 @@ class VibrationController:
                         break
                     self._drive(on)
                     end = time.monotonic() + seconds
+                    if on and name == "OBSTACLE":
+                        self._block_end = end
+                        if self._pending:
+                            self._deadline = end
                     while self.pattern == name:
                         now = time.monotonic()
-                        if now >= self._deadline:
+                        if now >= end and self._pending:
+                            self.set_pattern(self._pending[0], reason="obstacle_buzz_finished")
+                        elif now >= self._deadline:
                             self.set_pattern(None, reason="safety_timeout_exceeded")
                         elif now >= end:
                             break
@@ -253,8 +277,10 @@ def receive_alert(payload: AlertPayload):
 
     # Obstacle outranks direction; without an obstacle the direction cue (or nothing) plays
     direction = payload.direction.value if payload.direction else None
-    pattern = "OBSTACLE" if payload.status == AlertStatus.ALERT else direction
-    vibration_ctrl.set_pattern(pattern, reason=payload.status.value)
+    if payload.status == AlertStatus.ALERT:
+        vibration_ctrl.set_pattern("OBSTACLE", reason=payload.status.value)
+    else:
+        vibration_ctrl.release(direction, reason=payload.status.value)
 
     if payload.status == AlertStatus.ALERT:
         return {
@@ -264,11 +290,11 @@ def receive_alert(payload: AlertPayload):
         }
 
     elif payload.status == AlertStatus.TRACKING_LOST:
-        logger.warning("Target tracking lost on edge device. Obstacle vibration stopped.")
+        logger.warning("Target tracking lost on edge device.")
         return {
             "success": True,
             "action": "tracking_lost_handled",
-            "message": "Vibration dampened or stopped due to lost tracking",
+            "message": "Vibration stops after the current obstacle buzz",
         }
 
     elif payload.status == AlertStatus.CLEAR:
