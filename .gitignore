@@ -35,3 +35,9 @@ preview_*.jpg
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+.agents
+.claude
+.cursor
+
+graphify*

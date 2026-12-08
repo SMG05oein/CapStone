@@ -35,7 +35,7 @@
 | **엣지 디바이스** | NVIDIA Jetson Nano | 128코어 NVIDIA Maxwell GPU, Quad-core ARM Cortex-A57 @ 1.43 GHz, 4GB 64-bit LPDDR4 |
 | **영상 센서** | USB 웹캠 / CSI 카메라 | 720p / 1080p @ 30fps 실시간 영상 스트림 |
 | **백엔드 서버** | Raspberry Pi 4B / 5 | Quad-core ARM Cortex-A72 / A76, 4GB+ RAM, Raspberry Pi OS (64-bit) |
-| **진동 액추에이터** | ERM / LRA 진동 모터 | 손목 밴드형 진동 모듈 (NPN 트랜지스터/MOSFET 및 라즈베리파이 GPIO PWM 제어) |
+| **진동 액추에이터** | ERM / LRA 진동 모터 | 손목 밴드형 진동 모듈 (NPN 트랜지스터/MOSFET을 거쳐 라즈베리파이 GPIO on/off 제어) |
 
 ### 2.2 소프트웨어 스택
 - **엣지 (Edge)**:
@@ -43,11 +43,12 @@
   - 객체 감지 AI: `Ultralytics YOLO11 Small (yolo11s.pt)` (옵션: yolov8n.pt, yolov8s.pt 지원)
   - 비전 처리: `OpenCV (opencv-python >= 4.8.0)`
   - 네트워크 클라이언트: `Requests (requests >= 2.31.0)`
+  - 점자블록 방향 안내: `datasets/guidance_tactile/weights/guidance_tactile.pt` (저장소에 없음. 파일이 없으면 방향 안내만 꺼짐)
 - **백엔드 (Back)**:
   - 프레임워크: `FastAPI (fastapi >= 0.100.0)`
   - 비동기 서버: `Uvicorn (uvicorn >= 0.23.0)`
   - 데이터 유효성 검증: `Pydantic v2 (pydantic >= 2.0.0)`
-  - 하드웨어 핀 제어: `RPi.GPIO` / `gpiozero` (실제 보드 배포 시)
+  - 하드웨어 핀 제어: `gpiozero` (환경변수 `VIBRATION_PIN` 설정 시)
 
 ---
 
@@ -56,7 +57,7 @@
 엣지와 백엔드 서버는 로컬 무선 네트워크 환경에서 RESTful HTTP 통신을 수행합니다.
 
 ### 3.1 장애물 경보 전송 엔드포인트 (`POST /api/v1/alerts`)
-엣지에서 위험 장애물 감지, 타게팅 소실, 감지 해제 상태가 변경될 때 백엔드로 이벤트를 전송합니다.
+엣지는 감지 상태나 방향이 바뀔 때 이벤트를 보내고, 장애물 추적 중이거나 방향 안내가 있는 동안에는 0.5초마다 다시 보냅니다(전송 실패 재시도 겸용).
 
 **요청 본문 (Request Body - `application/json`):**
 ```json
@@ -67,16 +68,27 @@
   "obstacle_type": "chair",
   "confidence": 0.88,
   "distance_level": "DANGER",
-  "detail": "Target detected in hazard zone"
+  "detail": "Target detected in hazard zone",
+  "direction": "LEFT"
 }
 ```
 
 - `status` (감지 상태):
-  - `ALERT`: 위험 영역 내 객체 감지. 손목 진동을 즉시 트리거합니다.
-  - `TRACKING_LOST`: 장애물이 프레임에서 순간적으로 유실됨. 안전을 위해 진동을 차단합니다.
-  - `CLEAR`: 전방에 장애물이 완전히 사라짐. 정상 대기 상태로 복귀합니다.
+  - `ALERT`: 위험 영역 내 객체 감지. 장애물 진동 패턴을 재생합니다.
+  - `TRACKING_LOST`: 장애물이 프레임에서 순간적으로 유실됨. 장애물 진동을 멈춥니다.
+  - `CLEAR`: 전방에 장애물이 완전히 사라짐.
 - `distance_level` (위험도 수준):
-  - `INFO`, `WARNING`, `DANGER`, `CRITICAL`
+  - `INFO`, `WARNING`, `DANGER`, `CRITICAL` (현재 진동 패턴에는 영향 없음)
+- `direction` (선택): `LEFT`, `RIGHT`, 없으면 `null`. 화면 속 점자블록이 중앙에서 벗어난 쪽입니다.
+
+**진동 패턴** (신호가 유지되는 동안 반복, 장애물이 방향보다 우선):
+
+| 상황 | 조건 | 패턴 |
+| :--- | :--- | :--- |
+| 장애물 | `status`가 `ALERT` | 5초 진동, 1초 휴식 |
+| 왼쪽 | `ALERT`가 아니고 `direction`이 `LEFT` | 1초 진동, 0.5초 휴식 |
+| 오른쪽 | `ALERT`가 아니고 `direction`이 `RIGHT` | 0.4초 진동, 0.2초 끊김, 0.4초 진동, 0.5초 휴식 |
+| 정지 | 그 외 | 진동 없음 |
 
 **응답 본문 (Response - `200 OK`):**
 ```json
@@ -97,7 +109,7 @@
   "service": "walking-aid-backend",
   "vibration": {
     "is_active": true,
-    "current_level": "DANGER",
+    "pattern": "OBSTACLE",
     "last_update_time": 1729580400.123
   }
 }
@@ -123,8 +135,8 @@
           (CLEAR 전송)
 ```
 
-1. **엣지 유예 프레임 상태 머신**: 타게팅이 1~2프레임 가려졌다고 해서 즉시 경보를 끊지 않고, 5프레임 이상 연속 미감지 시 `TRACKING_LOST` 이벤트를 발생시켜 백엔드 진동을 안전하게 차단합니다. 15프레임 이상 부재 시 최종 `CLEAR`로 전이됩니다.
-2. **백엔드 하드웨어 세이프티 워치독**: 네트워크 단절이나 엣지 기기 다운으로 인해 STOP 신호를 받지 못하는 경우를 대비해, 2초 동안 신규 경보 갱신이 없으면 백엔드 자체 타이머가 진동을 강제 차단합니다.
+1. **엣지 유예 프레임 상태 머신**: 타게팅이 1~2프레임 가려졌다고 해서 즉시 경보를 끊지 않고, 5프레임 이상 연속 미감지 시 `TRACKING_LOST` 이벤트를 발생시켜 장애물 진동을 멈춥니다. 15프레임 이상 부재 시 최종 `CLEAR`로 전이됩니다.
+2. **백엔드 하드웨어 세이프티 워치독**: 네트워크 단절이나 엣지 기기 다운으로 인해 STOP 신호를 받지 못하는 경우를 대비해, 2초 동안 신호가 없으면 백엔드의 진동 스레드가 스스로 진동을 멈춥니다.
 3. **네트워크 예외 방어**: 엣지 클라이언트의 HTTP 요청 타임아웃(0.5초) 및 소켓 통신 예외를 분리 처리하여, 네트워크가 일시 불안정해도 카메라 추론 루프가 다운되지 않고 유지됩니다.
 
 ---
@@ -136,7 +148,7 @@
 
 1. **필수 패키지 설치**:
    ```bash
-   pip install fastapi uvicorn pydantic requests opencv-python ultralytics
+   pip install -r Back/requirements.txt -r Edge/requirements.txt
    ```
 
 2. **백엔드 서버 구동**:
@@ -152,9 +164,14 @@
    ```
    *참고: 웹캠 화면 상단에 실시간 감지 상태(IDLE, TRACKING, LOST)가 표시되며, 종료는 화면 창에서 `q` 키를 누릅니다.*
 
+4. **테스트** (저장소 루트):
+   ```bash
+   python -m unittest discover -s test -p "test_*.py"
+   ```
+
 ### 실제 디바이스 배포 (Production)
-- **라즈베리파이 (Back)**: `systemd` 서비스(`walking-aid-back.service`)로 등록하여 부팅 시 8000번 포트에서 자동 실행되도록 설정하고, 진동 모터 드라이버 회로를 GPIO 핀에 결합합니다.
-- **젯슨나노 (Edge)**: `Edge/client.py`의 `backend_url`을 라즈베리파이의 고정 IP 주소(`http://<라즈베리파이_IP>:8000/api/v1/alerts`)로 지정한 뒤 자동 실행 데몬으로 등록합니다.
+- **라즈베리파이 (Back)**: `systemd` 서비스(`walking-aid-back.service`)로 등록하여 부팅 시 8000번 포트에서 자동 실행되도록 설정하고, 진동 모터는 GPIO에 직접 연결하지 말고 드라이버 회로를 거쳐 결합합니다. `.env`에 `VIBRATION_PIN=<BCM 핀 번호>`를 넣어야 모터가 구동되며, 없으면 로그만 남습니다.
+- **젯슨나노 (Edge)**: 환경변수 `BACKEND_URL=http://<라즈베리파이_IP>:8000`을 지정해 `client.py`를 실행하고(미지정 시 `localhost`), 자동 실행 데몬으로 등록합니다.
 
 ---
 
@@ -259,6 +276,6 @@ ssh-copy-id -i capstone_deploy.pub mrlee@100.65.108.86
 
 ```bash
 cp /home/mrlee/Capstone_Design/.env.example /home/mrlee/Capstone_Design/.env
-# DB_URL 등 수정
+# DB_URL 등 수정, 모터를 쓰려면 VIBRATION_PIN=<BCM 핀 번호> 추가
 ```
 
