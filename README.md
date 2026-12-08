@@ -134,6 +134,9 @@
 ### 부저 소리 끄기/켜기 (`POST /api/v1/vibration/mute`)
 `{"muted": true}`를 보내면 출력만 끄고 감지와 패턴 계산은 계속합니다. 상태 웹 화면의 버튼이 이 API를 씁니다. 서버가 재시작되면 다시 켜집니다. 모터를 연결한 경우 진동도 꺼지며, 로그인이 없으므로 시험용으로만 쓰세요.
 
+### 카메라 다시 켜기 (`POST /api/v1/camera/restart`)
+파이의 `camera_stream.py`를 끄고 `Edge/venv`로 다시 실행합니다(로그 `~/camera_stream.log`). 상태 웹 화면의 버튼이 이 API를 씁니다. 노트북의 `client.py`는 켜 주지 않습니다. `fastapi` 서비스를 재시작하면 이렇게 켠 송출도 함께 꺼집니다.
+
 ### 3.3 진동 수동 강제 정지 (`POST /api/v1/vibration/stop`)
 긴급 상황 시 진동을 즉각 중지하는 오버라이드 엔드포인트입니다.
 

@@ -16,7 +16,7 @@
   dt, dd { margin: 0; padding: .6rem 0; border-bottom: 1px solid var(--line); }
   dd { text-align: right; font-variant-numeric: tabular-nums; }
   #link { font-weight: 700; }
-  #mute { width: 100%; min-height: 3rem; margin-top: 1rem; font: inherit; font-weight: 700; cursor: pointer; }
+  #mute, #restart { width: 100%; min-height: 3rem; margin-top: 1rem; font: inherit; font-weight: 700; cursor: pointer; }
   #cam { display: block; width: 100%; border-radius: .5rem; }
   #cam[hidden] { display: none; }
 </style>
@@ -35,6 +35,8 @@
 </dl>
 <img id="cam" alt="인식 결과가 표시된 카메라 화면" hidden>
 <p id="camState">카메라 신호 없음</p>
+<button id="restart" type="button">카메라 다시 켜기</button>
+<p id="restartState" role="status"></p>
 <script>
   const PATTERN = { OBSTACLE: "장애물", LEFT: "← 왼쪽", RIGHT: "오른쪽 →" };
   const STATUS = { ALERT: "장애물 감지", TRACKING_LOST: "추적 놓침", CLEAR: "장애물 없음" };
@@ -91,6 +93,20 @@
     setTimeout(poll, 500);
   }
   poll();
+
+  const restartButton = document.getElementById("restart");
+  restartButton.addEventListener("click", async () => {
+    restartButton.disabled = true;
+    show("restartState", "카메라를 다시 켜는 중");
+    try {
+      const res = await fetch("/api/v1/camera/restart", { method: "POST", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error(res.status);
+      show("restartState", "파이 카메라 송출을 다시 켰습니다. 영상은 인식 프로그램이 켜져 있어야 보입니다.");
+    } catch {
+      show("restartState", "카메라를 켜지 못했습니다. USB 연결을 확인하세요.");
+    }
+    restartButton.disabled = false;
+  });
 
   async function camera() {
     const cam = document.getElementById("cam");

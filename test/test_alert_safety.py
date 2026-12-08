@@ -118,6 +118,28 @@ class BackendTest(unittest.TestCase):
             self.assertAlmostEqual(got, want, delta=0.1)
 
 
+class CameraRestartTest(unittest.TestCase):
+    def test_restart_kills_then_starts_and_reports_failure(self):
+        api = TestClient(main.app)
+        alive = mock.Mock(**{"poll.return_value": None})
+        dead = mock.Mock(**{"poll.return_value": 1})
+        with mock.patch.object(main, "EDGE_DIR", ROOT / "missing"):
+            self.assertEqual(api.post("/api/v1/camera/restart").status_code, 503)
+        with mock.patch.object(main, "EDGE_DIR") as edge, \
+                mock.patch.object(main, "CAMERA_LOG", ROOT / "test" / "camera.tmp"), \
+                mock.patch.object(main.subprocess, "run") as kill, \
+                mock.patch.object(main.subprocess, "Popen", side_effect=[alive, dead]) as start, \
+                mock.patch.object(main.time, "sleep"):
+            edge.__truediv__.return_value.exists.return_value = True
+            main.last_camera_restart = float("-inf")
+            self.assertTrue(api.post("/api/v1/camera/restart").json()["restarted"])
+            self.assertFalse(api.post("/api/v1/camera/restart").json()["restarted"])
+            self.assertEqual((kill.call_count, start.call_count), (1, 1))
+            main.last_camera_restart = float("-inf")
+            self.assertEqual(api.post("/api/v1/camera/restart").status_code, 500)
+        (ROOT / "test" / "camera.tmp").unlink()
+
+
 class OutputTest(unittest.TestCase):
     def test_passive_buzzer_gets_a_tone_and_motor_stays_on_off(self):
         class Device:

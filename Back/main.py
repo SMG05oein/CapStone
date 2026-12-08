@@ -9,6 +9,7 @@ from enum import Enum
 import logging
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
 from typing import Optional
@@ -243,6 +244,40 @@ def get_frame():
     if not latest_frame or time.monotonic() - latest_frame[1] > 3:
         raise HTTPException(status_code=404, detail="No recent frame")
     return Response(latest_frame[0], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+# camera_stream.py runs from the Edge virtualenv next to this folder
+EDGE_DIR = Path(__file__).resolve().parent.parent / "Edge"
+CAMERA_LOG = Path.home() / "camera_stream.log"
+camera_lock = threading.Lock()
+last_camera_restart = float("-inf")
+
+
+@app.post("/api/v1/camera/restart")
+def restart_camera():
+    global last_camera_restart
+    python = EDGE_DIR / "venv/bin/python"
+    if not python.exists():
+        raise HTTPException(status_code=503, detail="Camera runtime is not installed here")
+    with camera_lock:
+        if time.monotonic() - last_camera_restart < 5:
+            return {"success": True, "restarted": False}
+        subprocess.run(["/usr/bin/pkill", "-f", r"python camera_stream\.py"], check=False)
+        time.sleep(1)  # let the camera and the port free up
+        with open(CAMERA_LOG, "w") as log:
+            process = subprocess.Popen(
+                [str(python), "camera_stream.py"],
+                cwd=EDGE_DIR,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        time.sleep(3)  # a missing camera makes it exit right away
+        if process.poll() is not None:
+            raise HTTPException(status_code=500, detail="Camera stream exited; see camera_stream.log")
+        last_camera_restart = time.monotonic()
+    logger.info("Camera stream restarted")
+    return {"success": True, "restarted": True}
 
 
 @app.get("/")
