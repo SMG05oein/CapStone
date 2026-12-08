@@ -102,6 +102,24 @@ class BackendTest(unittest.TestCase):
             self.assertAlmostEqual(got, want, delta=0.1)
 
 
+class OutputTest(unittest.TestCase):
+    def test_passive_buzzer_gets_a_tone_and_motor_stays_on_off(self):
+        class Device:
+            def __init__(self, pin, frequency=None):
+                self.pin, self.frequency, self.value = pin, frequency, 0
+
+            def on(self):
+                self.value = 1
+
+        fake = mock.Mock(DigitalOutputDevice=Device, PWMOutputDevice=type("Pwm", (Device,), {}))
+        with mock.patch.dict(sys.modules, {"gpiozero": fake}):
+            motor, buzzer = main.make_output(17), main.make_output(17, "2000")
+        motor.on()
+        buzzer.on()
+        self.assertEqual((motor.value, motor.frequency), (1, None))
+        self.assertEqual((buzzer.value, buzzer.frequency), (0.5, 2000))
+
+
 class FrameTest(unittest.TestCase):
     def test_only_recent_small_jpeg_is_served(self):
         api = TestClient(main.app)

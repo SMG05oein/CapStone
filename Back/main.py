@@ -165,14 +165,26 @@ class VibrationController:
 vibration_ctrl = VibrationController()
 
 
+def make_output(pin: int, buzzer_hz: Optional[str] = None):
+    """On/off output for a motor or active buzzer; with buzzer_hz, a tone for a passive buzzer."""
+    from gpiozero import DigitalOutputDevice, PWMOutputDevice
+
+    if not buzzer_hz:
+        return DigitalOutputDevice(pin)
+
+    class ToneOutput(PWMOutputDevice):
+        def on(self):
+            self.value = 0.5  # a square wave; full on would only click a passive buzzer
+
+    return ToneOutput(pin, frequency=int(buzzer_hz))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Claimed at startup, not import, so the uvicorn reloader parent does not hold the pin
     pin = os.getenv("VIBRATION_PIN")
     if pin:
-        from gpiozero import DigitalOutputDevice
-
-        vibration_ctrl.motor = DigitalOutputDevice(int(pin))
+        vibration_ctrl.motor = make_output(int(pin), os.getenv("BUZZER_HZ"))
     else:
         logger.warning("VIBRATION_PIN not set; vibration is log-only")
     try:
