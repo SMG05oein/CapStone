@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>보행 보조 상태</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d4d4d8, #3f3f46); }
+  body { margin: 0 auto; max-width: 30rem; padding: 1rem; font-family: system-ui, sans-serif; }
+  h1 { font-size: 1.1rem; }
+  #pattern { margin: 0; padding: 2rem 1rem; border: 3px solid var(--line); border-radius: 1rem;
+             text-align: center; font-size: 2.5rem; font-weight: 700; }
+  #pattern[data-p="OBSTACLE"] { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+  #pattern[data-p="LEFT"], #pattern[data-p="RIGHT"] { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+  dl { display: grid; grid-template-columns: auto 1fr; margin: 1rem 0; }
+  dt, dd { margin: 0; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+  dd { text-align: right; font-variant-numeric: tabular-nums; }
+  #link { font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>보행 보조 상태</h1>
+<p id="link" role="status">연결 중</p>
+<p id="pattern" aria-live="assertive">-</p>
+<dl>
+  <dt>부저</dt><dd id="motor">-</dd>
+  <dt>감지 상태</dt><dd id="status">-</dd>
+  <dt>장애물</dt><dd id="obstacle">-</dd>
+  <dt>점자블록 방향</dt><dd id="direction">-</dd>
+  <dt>마지막 수신</dt><dd id="age">-</dd>
+</dl>
+<script>
+  const PATTERN = { OBSTACLE: "장애물", LEFT: "← 왼쪽", RIGHT: "오른쪽 →" };
+  const STATUS = { ALERT: "장애물 감지", TRACKING_LOST: "추적 놓침", CLEAR: "장애물 없음" };
+  const DIRECTION = { LEFT: "왼쪽", RIGHT: "오른쪽" };
+
+  // Write only on change so screen readers are not re-announced every poll
+  function show(id, text) {
+    const el = document.getElementById(id);
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch("/api/v1/health", { cache: "no-store", signal: AbortSignal.timeout(1500) });
+      if (!res.ok) throw new Error(res.status);
+      const { vibration, last_alert: alert } = await res.json();
+      show("link", "서버 연결됨");
+      document.getElementById("pattern").dataset.p = vibration.pattern ?? "";
+      show("pattern", PATTERN[vibration.pattern] ?? "정지");
+      show("motor", vibration.is_on ? "켜짐" : "꺼짐");
+      // The edge repeats obstacle and direction signals, so silence past 2s means they are stale
+      const stale = alert && alert.age > 2 && (alert.status === "ALERT" || alert.direction);
+      const live = stale ? null : alert;
+      show("status", stale ? "신호 끊김" : (STATUS[alert?.status] ?? "수신 없음"));
+      show("obstacle", (live?.status === "ALERT" && live.obstacle_type) || "-");
+      show("direction", DIRECTION[live?.direction] ?? "-");
+      show("age", alert ? `${Math.round(alert.age)}초 전` : "-");
+    } catch {
+      // Stale values would look live, so blank them
+      show("link", "서버 연결 끊김");
+      document.getElementById("pattern").dataset.p = "";
+      for (const id of ["pattern", "motor", "status", "obstacle", "direction", "age"]) show(id, "-");
+    }
+    setTimeout(poll, 500);
+  }
+  poll();
+</script>
+</body>
+</html>

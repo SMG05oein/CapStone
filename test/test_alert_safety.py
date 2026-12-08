@@ -45,6 +45,15 @@ class BackendTest(unittest.TestCase):
         self.assertIsNone(main.vibration_ctrl.pattern)
         self.assertFalse(main.vibration_ctrl.is_on)
 
+    def test_dashboard_page_and_last_alert(self):
+        main.receive_alert(main.AlertPayload(status="ALERT", obstacle_type="chair", direction="LEFT"))
+        state = main.health_check()
+        self.assertEqual(state["last_alert"]["obstacle_type"], "chair")
+        self.assertEqual(state["last_alert"]["direction"], "LEFT")
+        self.assertGreaterEqual(state["last_alert"]["age"], 0)
+        self.assertEqual(state["vibration"]["pattern"], "OBSTACLE")
+        self.assertTrue(Path(main.dashboard().path).is_file())
+
     def test_right_pattern_survives_repeats_then_times_out(self):
         motor = FakeMotor()
         ctrl = main.VibrationController(safety_timeout_seconds=0.6, motor=motor)

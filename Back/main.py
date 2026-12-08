@@ -8,11 +8,13 @@ from contextlib import asynccontextmanager
 from enum import Enum
 import logging
 import os
+from pathlib import Path
 import threading
 import time
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -91,6 +93,7 @@ class VibrationController:
         return {
             "is_active": self.pattern is not None,
             "pattern": self.pattern,
+            "is_on": self.is_on,
             "last_update_time": self.last_update_time,
         }
 
@@ -152,12 +155,23 @@ app = FastAPI(
 )
 
 
+# Most recent edge signal, shown by the dashboard
+last_alert: Optional[dict] = None
+
+
+@app.get("/")
+def dashboard():
+    return FileResponse(Path(__file__).with_name("dashboard.html"))
+
+
 @app.get("/api/v1/health")
 def health_check():
     return {
         "status": "ok",
         "service": "walking-aid-backend",
         "vibration": vibration_ctrl.get_state(),
+        "last_alert": last_alert
+        and {**last_alert, "age": round(time.time() - last_alert["received_at"], 1)},
     }
 
 
@@ -189,6 +203,14 @@ def receive_alert(payload: AlertPayload):
         f"obstacle={payload.obstacle_type}, level={payload.distance_level}, "
         f"direction={payload.direction}"
     )
+
+    global last_alert
+    last_alert = {
+        "status": payload.status.value,
+        "obstacle_type": payload.obstacle_type,
+        "direction": payload.direction.value if payload.direction else None,
+        "received_at": time.time(),
+    }
 
     # Obstacle outranks direction; without an obstacle the direction cue (or nothing) plays
     direction = payload.direction.value if payload.direction else None

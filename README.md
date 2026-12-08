@@ -110,10 +110,23 @@
   "vibration": {
     "is_active": true,
     "pattern": "OBSTACLE",
+    "is_on": true,
     "last_update_time": 1729580400.123
+  },
+  "last_alert": {
+    "status": "ALERT",
+    "obstacle_type": "chair",
+    "direction": null,
+    "received_at": 1729580400.123,
+    "age": 0.4
   }
 }
 ```
+
+`last_alert`는 마지막으로 받은 신호이며, 받은 적이 없으면 `null`입니다. `age`는 수신 후 지난 초입니다.
+
+### 상태 웹 화면 (`GET /`)
+`http://<라즈베리파이_IP>:8000/`에 접속하면 진동 패턴, 부저 켜짐 여부, 감지 상태를 0.5초마다 갱신해 보여줍니다. 읽기 전용입니다.
 
 ### 3.3 진동 수동 강제 정지 (`POST /api/v1/vibration/stop`)
 긴급 상황 시 진동을 즉각 중지하는 오버라이드 엔드포인트입니다.
