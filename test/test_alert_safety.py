@@ -196,6 +196,16 @@ class StreamTest(unittest.TestCase):
             server.server_close()
 
 
+class CameraReopenTest(unittest.TestCase):
+    def test_reopens_after_the_camera_is_replugged(self):
+        gone = mock.Mock(**{"isOpened.return_value": True, "read.return_value": (False, None)})
+        with mock.patch.object(camera_stream.cv2, "VideoCapture", side_effect=[gone, FakeCapture()]):
+            camera = camera_stream.Camera()
+            time.sleep(2.0)
+        self.assertGreater(camera.number, 0)
+        gone.release.assert_called_once()
+
+
 class EdgeResendTest(unittest.TestCase):
     def test_failed_alert_is_retried_after_interval(self):
         detector = client.EdgeDetector()

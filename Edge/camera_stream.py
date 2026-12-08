@@ -3,8 +3,10 @@ Sends the Raspberry Pi camera as an MJPEG stream so another computer can run det
 Run on the Pi: venv/bin/python camera_stream.py  ->  http://<pi>:8001/video
 """
 
+import glob
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import logging
+import os
 import threading
 import time
 
@@ -14,13 +16,19 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("camera_stream")
 
 
+def find_camera():
+    """USB camera by its stable name: the /dev/videoN number changes when it is re-plugged."""
+    found = sorted(glob.glob("/dev/v4l/by-id/*-video-index0"))
+    return os.path.realpath(found[0]) if found else 0
+
+
 class Camera:
     """Keeps only the newest JPEG so every viewer gets a live picture."""
 
-    def __init__(self, source=0, max_fps: float = 20.0):
-        self.cap = cv2.VideoCapture(source)
+    def __init__(self, max_fps: float = 20.0):
+        self.cap = cv2.VideoCapture(find_camera())
         if not self.cap.isOpened():
-            raise RuntimeError(f"Failed to open camera source {source}")
+            raise RuntimeError("Failed to open the camera")
         self.interval = 1.0 / max_fps
         self.jpeg = b""
         self.number = 0
@@ -29,11 +37,19 @@ class Camera:
 
     def _run(self):
         next_time = 0.0
+        failures = 0
         while True:
             ok, frame = self.cap.read()
             if not ok:
+                failures += 1
                 time.sleep(0.1)
+                if failures >= 10:  # unplugged or moved to another port
+                    logger.warning("Camera lost. Reopening...")
+                    self.cap.release()
+                    self.cap = cv2.VideoCapture(find_camera())
+                    failures = 0
                 continue
+            failures = 0
             # Read at camera speed so frames never queue up; encode at max_fps
             if time.monotonic() < next_time:
                 continue
