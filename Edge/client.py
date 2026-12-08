@@ -54,6 +54,49 @@ def draw_korean_text(img_bgr, text, position, font_size=20, color_bgr=(255, 255,
     return cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
 
 
+class LatestFrame:
+    """VideoCapture for a network stream: returns only the newest frame and reconnects.
+
+    Reading the stream directly would queue frames and fall further behind.
+    """
+
+    def __init__(self, url: str):
+        self.url = url
+        self.cap = cv2.VideoCapture(url)
+        self.frame = None
+        self.running = True
+        self.new_frame = threading.Condition()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while self.running:
+            ok, frame = self.cap.read()
+            if ok:
+                with self.new_frame:
+                    self.frame = frame
+                    self.new_frame.notify()
+            elif self.running:
+                logger.warning("Camera stream lost. Reconnecting...")
+                self.cap.release()
+                time.sleep(1.0)
+                self.cap = cv2.VideoCapture(self.url)
+        self.cap.release()
+
+    def isOpened(self) -> bool:
+        return self.running
+
+    def read(self):
+        with self.new_frame:
+            self.new_frame.wait_for(lambda: self.frame is not None, timeout=2.0)
+            frame, self.frame = self.frame, None
+        return frame is not None, frame
+
+    def release(self):
+        self.running = False
+        self.thread.join(timeout=5.0)
+
+
 class TrackingState(str, Enum):
     IDLE = "IDLE"
     TRACKING = "TRACKING"
@@ -90,7 +133,7 @@ class EdgeDetector:
 
         # Dashboard camera view
         self.frame_url = backend_url.rsplit("/", 1)[0] + "/frame"
-        self.frame_interval = 0.3
+        self.frame_interval = 0.1
         self.last_frame_time = 0.0
 
         # Ollama LLM integration settings
@@ -279,7 +322,7 @@ class EdgeDetector:
                 distance_level="DANGER" if status == "ALERT" else "WARNING",
             )
 
-    def run_inference_loop(self, camera_index: int = 0, yolo_model_path: str = "yolo11s.pt"):
+    def run_inference_loop(self, camera_index=0, yolo_model_path: str = "yolo11s.pt"):
         """
         Main execution loop on Jetson Nano.
         Loads YOLO model and processes camera stream.
@@ -296,7 +339,8 @@ class EdgeDetector:
             logger.error(f"Failed to load YOLO model: {exc}")
             return
 
-        cap = cv2.VideoCapture(camera_index)
+        # A string is a stream address (camera_stream.py), a number a local camera
+        cap = LatestFrame(camera_index) if isinstance(camera_index, str) else cv2.VideoCapture(camera_index)
         if not cap.isOpened():
             logger.error(f"Failed to open camera source at index {camera_index}")
             return
@@ -431,4 +475,7 @@ if __name__ == "__main__":
         lost_grace_frames=5,
         clear_frames_threshold=15,
     )
-    detector.run_inference_loop(yolo_model_path=os.getenv("YOLO_MODEL", "yolo11s.pt"))
+    detector.run_inference_loop(
+        camera_index=os.getenv("CAMERA_URL") or 0,
+        yolo_model_path=os.getenv("YOLO_MODEL", "yolo11s.pt"),
+    )

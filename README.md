@@ -204,6 +204,20 @@ YOLO_MODEL=yolo11n.pt venv/bin/python client.py
 ```
 모니터가 없으면 창 없이 동작하며, 화면은 `http://<라즈베리파이_IP>:8000/`에서 봅니다.
 
+### 파이는 촬영만, 노트북에서 인식
+파이(카메라, 부저, 상태 화면):
+```bash
+cd /home/mrlee/Capstone_Design/Edge
+venv/bin/python camera_stream.py
+```
+노트북(PowerShell, `Edge` 폴더):
+```powershell
+$env:CAMERA_URL = "http://<라즈베리파이_IP>:8001/video"
+$env:BACKEND_URL = "http://<라즈베리파이_IP>:8000"
+python client.py
+```
+`CAMERA_URL`이 없으면 그 컴퓨터의 카메라를 씁니다. 파이의 카메라는 한 프로그램만 열 수 있으므로 `camera_stream.py`와 파이의 `client.py`는 동시에 실행하지 않습니다. 8001번 영상도 로그인이 없습니다.
+
 ---
 
 ## 6. GitHub

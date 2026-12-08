@@ -4,6 +4,7 @@ python -m unittest discover -s test -p "test_*.py"
 
 from pathlib import Path
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -11,6 +12,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "Back"), str(ROOT / "Edge")]
 
+import camera_stream  # noqa: E402
 import client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
@@ -122,6 +124,42 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(post.call_count, 1)
         self.assertEqual(post.call_args.args[0], "http://pi:8000/api/v1/frame")
         self.assertTrue(post.call_args.kwargs["data"].startswith(b"\xff\xd8"))
+
+
+class FakeCapture:
+    """A 100fps camera whose brightness counts up."""
+
+    def __init__(self):
+        self.count = 0
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        time.sleep(0.01)
+        self.count += 1
+        return True, np.full((48, 64, 3), self.count % 256, dtype=np.uint8)
+
+
+class StreamTest(unittest.TestCase):
+    def test_slow_reader_gets_recent_frames(self):
+        with mock.patch.object(camera_stream.cv2, "VideoCapture", return_value=FakeCapture()):
+            camera = camera_stream.Camera(max_fps=20)
+        server = camera_stream.make_server(camera, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cap = client.LatestFrame(f"http://127.0.0.1:{server.server_address[1]}/video")
+        try:
+            ok, first = cap.read()
+            self.assertTrue(ok)
+            time.sleep(1.0)  # about 20 frames arrive while nobody reads
+            ok, latest = cap.read()
+            self.assertTrue(ok)
+            sent_now = camera.cap.count % 256
+            self.assertLess((sent_now - int(latest[0, 0, 0])) % 256, 40)
+        finally:
+            cap.release()
+            server.shutdown()
+            server.server_close()
 
 
 class EdgeResendTest(unittest.TestCase):
