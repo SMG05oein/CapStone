@@ -4,8 +4,11 @@ Receives obstacle detection events from Jetson Nano Edge device,
 manages wrist vibration motor control, and checks MariaDB connectivity.
 """
 
+from contextlib import asynccontextmanager
 from enum import Enum
 import logging
+import os
+import threading
 import time
 from typing import Optional
 
@@ -18,13 +21,6 @@ from core.DatabaseConnect import get_db
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("back_server")
-
-app = FastAPI(
-    title="Walking Aid Backend Server",
-    version="1.0.0",
-    description="Backend service running on Raspberry Pi for obstacle alerts and vibration control",
-)
-
 
 class AlertStatus(str, Enum):
     ALERT = "ALERT"
@@ -39,6 +35,11 @@ class DistanceLevel(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+class Direction(str, Enum):
+    LEFT = "LEFT"
+    RIGHT = "RIGHT"
+
+
 class AlertPayload(BaseModel):
     device_id: str = Field(default="jetson_edge_01", description="Identifier of the edge device")
     timestamp: float = Field(default_factory=time.time, description="Unix timestamp of detection")
@@ -49,46 +50,106 @@ class AlertPayload(BaseModel):
         default=DistanceLevel.WARNING, description="Hazard distance severity level"
     )
     detail: Optional[str] = Field(default=None, description="Additional context or diagnostics")
+    direction: Optional[Direction] = Field(default=None, description="Tactile paving direction cue")
+
+
+# (motor_on, seconds) steps, repeated while the edge keeps sending the signal
+PATTERNS = {
+    "OBSTACLE": ((True, 5.0), (False, 1.0)),
+    "LEFT": ((True, 1.0), (False, 0.5)),
+    "RIGHT": ((True, 0.4), (False, 0.2), (True, 0.4), (False, 0.5)),
+}
 
 
 class VibrationController:
-    """Manages wrist vibration hardware state and safety auto-timeout."""
+    """Plays vibration patterns on one motor and stops them when the signal goes silent."""
 
-    def __init__(self, safety_timeout_seconds: float = 2.0):
-        self.is_active = False
-        self.current_level = DistanceLevel.INFO
+    def __init__(self, safety_timeout_seconds: float = 2.0, motor=None):
+        self.motor = motor
+        self.pattern: Optional[str] = None
+        self.is_on = False
         self.last_update_time = 0.0
         self.safety_timeout = safety_timeout_seconds
+        self._deadline = 0.0
+        self._cond = threading.Condition()
+        threading.Thread(target=self._run, daemon=True).start()
 
-    def trigger_vibration(self, level: DistanceLevel):
-        self.is_active = True
-        self.current_level = level
-        self.last_update_time = time.time()
-        logger.info(f"Vibration ACTIVATED with level: {level.value}")
-        # Hardware GPIO control (e.g., RPi.GPIO PWM) connects here
-
-    def stop_vibration(self, reason: str = "normal"):
-        if self.is_active:
-            self.is_active = False
-            logger.info(f"Vibration STOPPED (reason: {reason})")
-            # Hardware GPIO control pulls pin LOW here
-
-    def handle_tracking_lost(self):
-        logger.warning("Target tracking lost on edge device. Stopping vibration for safety.")
-        self.stop_vibration(reason="tracking_lost_fallback")
+    def set_pattern(self, name: Optional[str], reason: str = "signal"):
+        """Starts, keeps alive or (name=None) stops a pattern; repeats do not restart it."""
+        with self._cond:
+            if name:
+                self._deadline = time.monotonic() + self.safety_timeout
+                self.last_update_time = time.time()
+            if name != self.pattern:
+                self.pattern = name
+                logger.info(f"Vibration pattern: {name or 'STOPPED'} (reason: {reason})")
+                if not name:
+                    self._drive(False)
+                self._cond.notify()
 
     def get_state(self) -> dict:
-        # Check auto timeout
-        if self.is_active and (time.time() - self.last_update_time > self.safety_timeout):
-            self.stop_vibration(reason="safety_timeout_exceeded")
         return {
-            "is_active": self.is_active,
-            "current_level": self.current_level.value if self.is_active else None,
+            "is_active": self.pattern is not None,
+            "pattern": self.pattern,
             "last_update_time": self.last_update_time,
         }
 
+    def _drive(self, on: bool):
+        if on == self.is_on:
+            return
+        self.is_on = on
+        logger.info(f"Motor {'ON' if on else 'OFF'}")
+        if self.motor:
+            self.motor.on() if on else self.motor.off()
+
+    def _run(self):
+        with self._cond:
+            while True:
+                self._cond.wait_for(lambda: self.pattern)
+                name = self.pattern
+                for on, seconds in PATTERNS[name]:
+                    if self.pattern != name:
+                        break
+                    self._drive(on)
+                    end = time.monotonic() + seconds
+                    while self.pattern == name:
+                        now = time.monotonic()
+                        if now >= self._deadline:
+                            self.set_pattern(None, reason="safety_timeout_exceeded")
+                        elif now >= end:
+                            break
+                        else:
+                            self._cond.wait(min(end, self._deadline) - now)
+
 
 vibration_ctrl = VibrationController()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Claimed at startup, not import, so the uvicorn reloader parent does not hold the pin
+    pin = os.getenv("VIBRATION_PIN")
+    if pin:
+        from gpiozero import DigitalOutputDevice
+
+        vibration_ctrl.motor = DigitalOutputDevice(int(pin))
+    else:
+        logger.warning("VIBRATION_PIN not set; vibration is log-only")
+    try:
+        yield
+    finally:
+        vibration_ctrl.set_pattern(None, reason="shutdown")
+        if vibration_ctrl.motor:
+            vibration_ctrl.motor.close()
+            vibration_ctrl.motor = None
+
+
+app = FastAPI(
+    title="Walking Aid Backend Server",
+    version="1.0.0",
+    description="Backend service running on Raspberry Pi for obstacle alerts and vibration control",
+    lifespan=lifespan,
+)
 
 
 @app.get("/api/v1/health")
@@ -125,11 +186,16 @@ def receive_alert(payload: AlertPayload):
     """
     logger.info(
         f"Alert received: status={payload.status.value}, "
-        f"obstacle={payload.obstacle_type}, level={payload.distance_level}"
+        f"obstacle={payload.obstacle_type}, level={payload.distance_level}, "
+        f"direction={payload.direction}"
     )
 
+    # Obstacle outranks direction; without an obstacle the direction cue (or nothing) plays
+    direction = payload.direction.value if payload.direction else None
+    pattern = "OBSTACLE" if payload.status == AlertStatus.ALERT else direction
+    vibration_ctrl.set_pattern(pattern, reason=payload.status.value)
+
     if payload.status == AlertStatus.ALERT:
-        vibration_ctrl.trigger_vibration(payload.distance_level or DistanceLevel.WARNING)
         return {
             "success": True,
             "action": "vibration_triggered",
@@ -137,7 +203,7 @@ def receive_alert(payload: AlertPayload):
         }
 
     elif payload.status == AlertStatus.TRACKING_LOST:
-        vibration_ctrl.handle_tracking_lost()
+        logger.warning("Target tracking lost on edge device. Obstacle vibration stopped.")
         return {
             "success": True,
             "action": "tracking_lost_handled",
@@ -145,7 +211,6 @@ def receive_alert(payload: AlertPayload):
         }
 
     elif payload.status == AlertStatus.CLEAR:
-        vibration_ctrl.stop_vibration(reason="obstacle_cleared")
         return {"success": True, "action": "vibration_stopped"}
 
     else:
@@ -154,7 +219,7 @@ def receive_alert(payload: AlertPayload):
 
 @app.post("/api/v1/vibration/stop")
 def manual_stop_vibration():
-    vibration_ctrl.stop_vibration(reason="manual_stop_request")
+    vibration_ctrl.set_pattern(None, reason="manual_stop_request")
     return {"success": True, "action": "stopped"}
 
 

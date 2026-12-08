@@ -1,0 +1,81 @@
+"""Safety checks for vibration patterns and edge re-sending. Run from the repo root:
+python -m unittest discover -s test -p "test_*.py"
+"""
+
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "Back"), str(ROOT / "Edge")]
+
+import client  # noqa: E402
+import main  # noqa: E402
+
+
+class FakeMotor:
+    def __init__(self):
+        self.events = []
+
+    def on(self):
+        self.events.append((time.monotonic(), True))
+
+    def off(self):
+        self.events.append((time.monotonic(), False))
+
+
+def alert(status, direction=None):
+    main.receive_alert(main.AlertPayload(status=status, direction=direction))
+
+
+class BackendTest(unittest.TestCase):
+    def tearDown(self):
+        main.vibration_ctrl.set_pattern(None)
+
+    def test_obstacle_outranks_direction(self):
+        alert("ALERT", "LEFT")
+        self.assertEqual(main.vibration_ctrl.pattern, "OBSTACLE")
+        alert("CLEAR", "LEFT")
+        self.assertEqual(main.vibration_ctrl.pattern, "LEFT")
+        alert("TRACKING_LOST", "RIGHT")
+        self.assertEqual(main.vibration_ctrl.pattern, "RIGHT")
+        alert("CLEAR")
+        self.assertIsNone(main.vibration_ctrl.pattern)
+        self.assertFalse(main.vibration_ctrl.is_on)
+
+    def test_right_pattern_survives_repeats_then_times_out(self):
+        motor = FakeMotor()
+        ctrl = main.VibrationController(safety_timeout_seconds=0.6, motor=motor)
+        for _ in range(8):  # repeated signal every 0.25s, longer than one 1.5s cycle
+            ctrl.set_pattern("RIGHT")
+            time.sleep(0.25)
+        time.sleep(0.8)  # silence, nobody queries the state
+        self.assertIsNone(ctrl.pattern)
+        self.assertFalse(motor.events[-1][1])
+        times = [t for t, _ in motor.events]
+        gaps = [b - a for a, b in zip(times, times[1:])][:4]
+        for got, want in zip(gaps, (0.4, 0.2, 0.4, 0.5)):
+            self.assertAlmostEqual(got, want, delta=0.1)
+
+
+class EdgeResendTest(unittest.TestCase):
+    def test_failed_alert_is_retried_after_interval(self):
+        detector = client.EdgeDetector()
+        detector.request_llm_guidance = lambda label: None
+        down = client.requests.exceptions.ConnectionError("down")
+        with mock.patch.object(client.requests, "post", side_effect=down) as post:
+            detector.process_detection_result(True, "person", 0.9)
+            detector.process_detection_result(True, "person", 0.9)
+            self.assertEqual(post.call_count, 1)
+            detector.last_attempt_time -= 1
+            detector.process_detection_result(True, "person", 0.9)
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.kwargs["json"]["status"], "ALERT")
+            detector.process_detection_result(True, "person", 0.9, "LEFT")
+            self.assertEqual(post.call_args.kwargs["json"]["direction"], "LEFT")
+
+
+if __name__ == "__main__":
+    unittest.main()

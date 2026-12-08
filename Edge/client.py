@@ -7,6 +7,9 @@ Includes exception handling for target tracking loss and network failures.
 
 from enum import Enum
 import logging
+import os
+from pathlib import Path
+import sys
 import threading
 import time
 from typing import Optional
@@ -14,6 +17,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT))
+from tactile_guidance import TactileGuidance, tactile_target  # noqa: E402
+
+TACTILE_MODEL = ROOT / "datasets/guidance_tactile/weights/guidance_tactile.pt"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("edge_client")
@@ -73,6 +82,12 @@ class EdgeDetector:
         self.last_detected_label: Optional[str] = None
         self.last_sent_status: Optional[str] = None
 
+        # The backend stops vibrating after 2s of silence, so active states are re-sent
+        self.resend_interval = 0.5
+        self.last_attempt_time = 0.0
+        self.attempted = False
+        self.direction: Optional[str] = None
+
         # Ollama LLM integration settings
         self.ollama_url = "http://localhost:11434/api/generate"
         self.ollama_model = "qwen2.5-coder:7b"
@@ -131,13 +146,16 @@ class EdgeDetector:
             "confidence": confidence,
             "distance_level": distance_level,
             "detail": detail,
+            "direction": self.direction,
         }
 
+        self.attempted = True
         try:
             response = requests.post(self.backend_url, json=payload, timeout=self.request_timeout)
             if response.status_code == 200:
+                if status != self.last_sent_status:
+                    logger.info(f"Successfully sent {status} event to backend.")
                 self.last_sent_status = status
-                logger.info(f"Successfully sent {status} event to backend.")
                 return True
             else:
                 logger.warning(f"Backend returned status {response.status_code}: {response.text}")
@@ -149,12 +167,24 @@ class EdgeDetector:
             # Prevent camera/inference loop from crashing when network drops
             logger.error(f"Network error communicating with backend: {exc}")
             return False
+        finally:
+            self.last_attempt_time = time.monotonic()
 
-    def process_detection_result(self, hazard_detected: bool, label: Optional[str], score: float):
+    def process_detection_result(
+        self,
+        hazard_detected: bool,
+        label: Optional[str],
+        score: float,
+        direction: Optional[str] = None,
+    ):
         """
         Manages tracking state transitions and handles tracking loss exceptions.
         Avoids abrupt oscillation when tracking flickers.
         """
+        direction_changed = direction != self.direction
+        self.direction = direction
+        self.attempted = False
+
         if hazard_detected:
             self.consecutive_missed_frames = 0
             self.last_detected_label = label
@@ -206,6 +236,21 @@ class EdgeDetector:
                     self.current_llm_guidance = ""
                     self.last_llm_requested_label = None
 
+        # One path for keep-alive, retry after a failed send, and direction changes
+        active = self.current_state == TrackingState.TRACKING or direction is not None
+        due = time.monotonic() - self.last_attempt_time >= self.resend_interval
+        if not self.attempted and (direction_changed or (active and due)):
+            status = {
+                TrackingState.IDLE: "CLEAR",
+                TrackingState.TRACKING: "ALERT",
+                TrackingState.LOST: "TRACKING_LOST",
+            }[self.current_state]
+            self.send_alert_to_backend(
+                status=status,
+                obstacle_type=self.last_detected_label,
+                distance_level="DANGER" if status == "ALERT" else "WARNING",
+            )
+
     def run_inference_loop(self, camera_index: int = 0, yolo_model_path: str = "yolo11s.pt"):
         """
         Main execution loop on Jetson Nano.
@@ -229,6 +274,17 @@ class EdgeDetector:
             return
 
         self.model_name = yolo_model_path
+
+        tactile_model = directional_class = None
+        if TACTILE_MODEL.is_file():
+            tactile_model = YOLO(str(TACTILE_MODEL))
+            directional_class = next(
+                (i for i, name in tactile_model.names.items() if name == "tactile_directional"), None
+            )
+        if directional_class is None:
+            tactile_model = None
+            logger.warning(f"No usable tactile model at {TACTILE_MODEL}; direction guidance is off.")
+        guidance = TactileGuidance()
 
         logger.info("Starting detection loop. Press 'q' to stop.")
         try:
@@ -261,7 +317,15 @@ class EdgeDetector:
                     if hazard_detected:
                         break
 
-                self.process_detection_result(hazard_detected, detected_label, max_score)
+                direction = None
+                if tactile_model is not None:
+                    tactile = tactile_model.predict(
+                        frame, conf=0.25, imgsz=640, retina_masks=True, verbose=False
+                    )[0]
+                    cue = guidance.update(tactile_target(tactile, directional_class), frame.shape[1])
+                    direction = cue if cue in ("LEFT", "RIGHT") else None
+
+                self.process_detection_result(hazard_detected, detected_label, max_score, direction)
 
                 # Visual HUD overlay for local webcam testing
                 display_frame = results[0].plot() if len(results) > 0 else frame.copy()
@@ -271,7 +335,10 @@ class EdgeDetector:
                     if self.current_state == TrackingState.IDLE
                     else ((0, 0, 255) if self.current_state == TrackingState.TRACKING else (0, 165, 255))
                 )
-                hud_text = f"MODEL: {self.model_name} | {self.current_state.value} | MISSED: {self.consecutive_missed_frames}"
+                hud_text = (
+                    f"MODEL: {self.model_name} | {self.current_state.value} | "
+                    f"MISSED: {self.consecutive_missed_frames} | DIR: {self.direction or '-'}"
+                )
                 cv2.putText(display_frame, hud_text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.75, hud_color, 2)
 
                 if self.last_detected_label:
@@ -308,6 +375,7 @@ class EdgeDetector:
         finally:
             cap.release()
             cv2.destroyAllWindows()
+            self.direction = None
             try:
                 self.send_alert_to_backend(status="CLEAR", detail="Edge client terminated")
             except Exception:
@@ -315,8 +383,10 @@ class EdgeDetector:
 
 
 if __name__ == "__main__":
+    # Raspberry Pi address, e.g. BACKEND_URL=http://192.168.0.10:8000
+    base_url = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
     detector = EdgeDetector(
-        backend_url="http://localhost:8000/api/v1/alerts",
+        backend_url=f"{base_url}/api/v1/alerts",
         lost_grace_frames=5,
         clear_frames_threshold=15,
     )
