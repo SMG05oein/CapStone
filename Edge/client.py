@@ -135,6 +135,7 @@ class EdgeDetector:
         self.frame_url = backend_url.rsplit("/", 1)[0] + "/frame"
         self.frame_interval = 0.1
         self.last_frame_time = 0.0
+        self._upload: Optional[threading.Thread] = None
 
         # Ollama LLM integration settings
         self.ollama_url = "http://localhost:11434/api/generate"
@@ -230,10 +231,17 @@ class EdgeDetector:
         ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if not ok:
             return
+        if self._upload is not None and self._upload.is_alive():
+            return  # the previous picture is still on its way; skip this one
+        # Upload off the detection loop: the POST would otherwise add ~25 ms to every frame
+        self._upload = threading.Thread(target=self._post_frame, args=(jpeg.tobytes(),), daemon=True)
+        self._upload.start()
+
+    def _post_frame(self, jpeg: bytes):
         try:
             requests.post(
                 self.frame_url,
-                data=jpeg.tobytes(),
+                data=jpeg,
                 headers={"Content-Type": "image/jpeg"},
                 timeout=self.request_timeout,
             )

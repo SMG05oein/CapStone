@@ -177,6 +177,7 @@ class FrameTest(unittest.TestCase):
             frame = np.zeros((720, 1280, 3), dtype=np.uint8)
             detector.send_frame(frame)
             detector.send_frame(frame)
+            detector._upload.join(timeout=2)
         self.assertEqual(post.call_count, 1)
         self.assertEqual(post.call_args.args[0], "http://pi:8000/api/v1/frame")
         self.assertTrue(post.call_args.kwargs["data"].startswith(b"\xff\xd8"))
