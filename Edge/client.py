@@ -112,6 +112,7 @@ class EdgeDetector:
         lost_grace_frames: int = 5,
         clear_frames_threshold: int = 15,
         request_timeout_sec: float = 0.5,
+        infer_interval: float = 0.2,
     ):
         self.backend_url = backend_url
         self.device_id = device_id
@@ -119,6 +120,8 @@ class EdgeDetector:
         self.lost_grace_frames = lost_grace_frames
         self.clear_frames_threshold = clear_frames_threshold
         self.request_timeout = request_timeout_sec
+        # Video runs at camera speed; YOLO runs at most this often and the boxes are reused in between
+        self.infer_interval = infer_interval
 
         self.current_state = TrackingState.IDLE
         self.consecutive_missed_frames = 0
@@ -368,7 +371,10 @@ class EdgeDetector:
 
         headless = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
         logger.info("Starting detection loop. " + ("Ctrl+C to stop." if headless else "Press 'q' to stop."))
-        frames, since = 0, time.monotonic()
+        frames = inferences = 0
+        since = time.monotonic()
+        last_infer = 0.0
+        last_result = None
         try:
             while cap.isOpened():
                 ret, frame = cap.read()
@@ -377,40 +383,45 @@ class EdgeDetector:
                     time.sleep(0.1)
                     continue
 
-                results = model(frame, verbose=False)
-                hazard_detected = False
-                detected_label = None
-                max_score = 0.0
+                now = time.monotonic()
+                if last_result is None or now - last_infer >= self.infer_interval:
+                    last_infer = now
+                    inferences += 1
+                    results = model(frame, verbose=False)
+                    hazard_detected = False
+                    detected_label = None
+                    max_score = 0.0
 
-                # Analyze detections for hazard objects
-                for result in results:
-                    for box in result.boxes:
-                        score = float(box.conf[0])
-                        cls_id = int(box.cls[0])
-                        class_name = model.names[cls_id]
+                    # Analyze detections for hazard objects
+                    for result in results:
+                        for box in result.boxes:
+                            score = float(box.conf[0])
+                            cls_id = int(box.cls[0])
+                            class_name = model.names[cls_id]
 
-                        # Detect obstacle classes (person, chair, car, obstacle)
-                        if score >= self.confidence_threshold:
-                            # Evaluate proximity or region-of-interest here
-                            hazard_detected = True
-                            detected_label = class_name
-                            max_score = max(max_score, score)
+                            # Detect obstacle classes (person, chair, car, obstacle)
+                            if score >= self.confidence_threshold:
+                                # Evaluate proximity or region-of-interest here
+                                hazard_detected = True
+                                detected_label = class_name
+                                max_score = max(max_score, score)
+                                break
+                        if hazard_detected:
                             break
-                    if hazard_detected:
-                        break
 
-                direction = None
-                if tactile_model is not None:
-                    tactile = tactile_model.predict(
-                        frame, conf=0.25, imgsz=640, retina_masks=True, verbose=False
-                    )[0]
-                    cue = guidance.update(tactile_target(tactile, directional_class), frame.shape[1])
-                    direction = cue if cue in ("LEFT", "RIGHT") else None
+                    direction = None
+                    if tactile_model is not None:
+                        tactile = tactile_model.predict(
+                            frame, conf=0.25, imgsz=640, retina_masks=True, verbose=False
+                        )[0]
+                        cue = guidance.update(tactile_target(tactile, directional_class), frame.shape[1])
+                        direction = cue if cue in ("LEFT", "RIGHT") else None
 
-                self.process_detection_result(hazard_detected, detected_label, max_score, direction)
+                    self.process_detection_result(hazard_detected, detected_label, max_score, direction)
+                    last_result = results[0] if len(results) > 0 else None
 
                 # Visual HUD overlay for local webcam testing
-                display_frame = results[0].plot() if len(results) > 0 else frame.copy()
+                display_frame = last_result.plot(img=frame.copy()) if last_result is not None else frame.copy()
 
                 hud_color = (
                     (0, 255, 0)
@@ -438,8 +449,10 @@ class EdgeDetector:
 
                 frames += 1
                 if time.monotonic() - since >= 10:
-                    logger.info(f"Processing {frames / (time.monotonic() - since):.1f} frames/s")
-                    frames, since = 0, time.monotonic()
+                    elapsed = time.monotonic() - since
+                    logger.info(f"Processing {frames / elapsed:.1f} frames/s, detecting {inferences / elapsed:.1f}/s")
+                    frames = inferences = 0
+                    since = time.monotonic()
 
                 if headless:
                     continue
@@ -478,10 +491,13 @@ class EdgeDetector:
 if __name__ == "__main__":
     # Raspberry Pi address, e.g. BACKEND_URL=http://192.168.0.10:8000
     base_url = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
+    interval = float(os.getenv("INFER_INTERVAL", "0.2"))
+    # Counted in detections: about 0.4 s to call a target lost and 1 s to clear it, whatever the interval
     detector = EdgeDetector(
         backend_url=f"{base_url}/api/v1/alerts",
-        lost_grace_frames=5,
-        clear_frames_threshold=15,
+        lost_grace_frames=max(1, round(0.4 / interval)),
+        clear_frames_threshold=max(2, round(1.0 / interval)),
+        infer_interval=interval,
     )
     detector.run_inference_loop(
         camera_index=os.getenv("CAMERA_URL") or 0,

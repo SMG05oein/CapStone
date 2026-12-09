@@ -245,6 +245,35 @@ class CameraSizeTest(unittest.TestCase):
         stuck.release.assert_called_once()
 
 
+class InferIntervalTest(unittest.TestCase):
+    def test_video_runs_every_frame_but_detection_only_every_interval(self):
+        calls = []
+
+        def model(frame, verbose=False):
+            calls.append(time.monotonic())
+            result = mock.Mock(boxes=[])
+            result.plot.side_effect = lambda img=None: img
+            return [result]
+
+        model_class = mock.Mock(return_value=mock.Mock(side_effect=model, names={}))
+        started = time.monotonic()
+        capture = mock.Mock()
+        capture.isOpened.side_effect = lambda: time.monotonic() - started < 1.0
+        capture.read.side_effect = lambda: (time.sleep(0.01) or True, np.zeros((48, 64, 3), np.uint8))
+
+        detector = client.EdgeDetector(infer_interval=0.2)
+        with mock.patch.dict(sys.modules, {"ultralytics": mock.Mock(YOLO=model_class)}), \
+                mock.patch.object(client.cv2, "VideoCapture", return_value=capture), \
+                mock.patch.object(client.cv2, "imshow"), \
+                mock.patch.object(client.cv2, "waitKey", return_value=0), \
+                mock.patch.object(client.cv2, "destroyAllWindows"), \
+                mock.patch.object(client.requests, "post"), \
+                mock.patch.object(detector, "send_frame") as send_frame:
+            detector.run_inference_loop()
+        self.assertGreater(send_frame.call_count, 30)
+        self.assertTrue(3 <= len(calls) <= 7, len(calls))
+
+
 class EdgeResendTest(unittest.TestCase):
     def test_failed_alert_is_retried_after_interval(self):
         detector = client.EdgeDetector()
