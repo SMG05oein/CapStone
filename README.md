@@ -224,6 +224,43 @@ python client.py
 ```
 `CAMERA_URL`이 없으면 그 컴퓨터의 카메라를 씁니다. 파이의 카메라는 한 프로그램만 열 수 있으므로 `camera_stream.py`와 파이의 `client.py`는 동시에 실행하지 않습니다. 8001번 영상도 로그인이 없습니다.
 
+### 파이는 촬영만, Jetson Orin Nano에서 인식 (JetPack 6)
+최초 1회 설치(`python3 -m venv`에 pip가 없으면 `--without-pip`로 만든 뒤 `get-pip.py`로 설치):
+```bash
+git clone https://github.com/SMG05oein/CapStone.git ~/CapStone
+cd ~/CapStone/Edge
+python3 -m venv venv
+B=https://github.com/ultralytics/assets/releases/download/v0.0.0
+venv/bin/pip install numpy==1.26.4 "$B/torch-2.5.0a0+872d972e41.nv24.08-cp310-cp310-linux_aarch64.whl" "$B/torchvision-0.20.0a0+afc54f7-cp310-cp310-linux_aarch64.whl"
+venv/bin/pip install numpy==1.26.4 "opencv-python<4.12" ultralytics requests
+venv/bin/pip install --no-deps nvidia-cusparselt-cu12==0.6.3   # torch가 필요로 하는 libcusparseLt
+```
+자동 실행 `~/.config/systemd/user/edge-client.service`:
+```ini
+[Unit]
+Description=Walking aid edge detection
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/CapStone/Edge
+Environment=CAMERA_URL=http://<라즈베리파이_IP>:8001/video
+Environment=BACKEND_URL=http://<라즈베리파이_IP>:8000
+Environment=LD_LIBRARY_PATH=%h/CapStone/Edge/venv/lib/python3.10/site-packages/cusparselt/lib
+UnsetEnvironment=DISPLAY
+ExecStart=%h/CapStone/Edge/venv/bin/python client.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+```bash
+systemctl --user enable --now edge-client
+loginctl enable-linger "$USER"   # 로그인하지 않아도 부팅 시 시작
+journalctl _SYSTEMD_USER_UNIT=edge-client.service -f   # 로그
+```
+파이의 방화벽이 8001번을 막으면 Tailscale 주소를 씁니다. Jetson에는 자동 배포가 없으므로 코드가 바뀌면 `git pull` 후 `systemctl --user restart edge-client`를 실행합니다. 노트북의 `client.py`는 동시에 켜지 않습니다.
+
 ---
 
 ## 6. GitHub
