@@ -25,8 +25,17 @@ def find_camera():
 class Camera:
     """Keeps only the newest JPEG so every viewer gets a live picture."""
 
+    @staticmethod
+    def _open():
+        cap = cv2.VideoCapture(find_camera())
+        # The camera defaults to uncompressed 1080p, which USB 2 carries at 5 fps; 640x480 MJPG runs at 30
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        return cap
+
     def __init__(self, max_fps: float = 20.0):
-        self.cap = cv2.VideoCapture(find_camera())
+        self.cap = self._open()
         if not self.cap.isOpened():
             raise RuntimeError("Failed to open the camera")
         self.interval = 1.0 / max_fps
@@ -46,7 +55,7 @@ class Camera:
                 if failures >= 10:  # unplugged or moved to another port
                     logger.warning("Camera lost. Reopening...")
                     self.cap.release()
-                    self.cap = cv2.VideoCapture(find_camera())
+                    self.cap = self._open()
                     failures = 0
                 continue
             failures = 0

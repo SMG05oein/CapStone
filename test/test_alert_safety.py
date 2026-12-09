@@ -187,6 +187,10 @@ class FakeCapture:
 
     def __init__(self):
         self.count = 0
+        self.settings = {}
+
+    def set(self, prop, value):
+        self.settings[prop] = value
 
     def isOpened(self):
         return True
@@ -221,11 +225,13 @@ class StreamTest(unittest.TestCase):
 class CameraReopenTest(unittest.TestCase):
     def test_reopens_after_the_camera_is_replugged(self):
         gone = mock.Mock(**{"isOpened.return_value": True, "read.return_value": (False, None)})
-        with mock.patch.object(camera_stream.cv2, "VideoCapture", side_effect=[gone, FakeCapture()]):
+        replugged = FakeCapture()
+        with mock.patch.object(camera_stream.cv2, "VideoCapture", side_effect=[gone, replugged]):
             camera = camera_stream.Camera()
             time.sleep(2.0)
         self.assertGreater(camera.number, 0)
         gone.release.assert_called_once()
+        self.assertEqual(replugged.settings[camera_stream.cv2.CAP_PROP_FRAME_WIDTH], 640)
 
 
 class EdgeResendTest(unittest.TestCase):
