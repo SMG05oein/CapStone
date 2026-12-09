@@ -28,7 +28,8 @@ class Camera:
     @staticmethod
     def _open():
         for _ in range(3):
-            cap = cv2.VideoCapture(find_camera())
+            cap = cv2.VideoCapture(find_camera(), cv2.CAP_V4L2)
+            # Without CAP_V4L2 the size below can be ignored on a /dev/videoN path
             # The camera defaults to uncompressed 1080p, which USB 2 carries at 5 fps; 640x480 MJPG runs at 30
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -39,7 +40,7 @@ class Camera:
                 return cap
             cap.release()
             time.sleep(1)
-        return cv2.VideoCapture(find_camera())
+        return cv2.VideoCapture(find_camera(), cv2.CAP_V4L2)
 
     def __init__(self, max_fps: float = 20.0):
         self.cap = self._open()
