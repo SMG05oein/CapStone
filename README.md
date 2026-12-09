@@ -259,6 +259,7 @@ systemctl --user enable --now edge-client
 loginctl enable-linger "$USER"   # 로그인하지 않아도 부팅 시 시작
 journalctl _SYSTEMD_USER_UNIT=edge-client.service -f   # 로그
 ```
+영상은 카메라 속도로 계속 올리고 YOLO는 `INFER_INTERVAL`초(기본 0.2)마다 한 번만 돌립니다. 그 사이 프레임에는 직전 박스를 그립니다. 목표를 놓친 것으로 보는 시간(약 0.4초)과 해제 시간(약 1초)은 이 간격에 맞춰 자동 계산됩니다.
 파이의 방화벽이 8001번을 막으면 Tailscale 주소를 씁니다. Jetson에는 자동 배포가 없으므로 코드가 바뀌면 `git pull` 후 `systemctl --user restart edge-client`를 실행합니다. 노트북의 `client.py`는 동시에 켜지 않습니다.
 
 ---
