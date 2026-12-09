@@ -27,12 +27,19 @@ class Camera:
 
     @staticmethod
     def _open():
-        cap = cv2.VideoCapture(find_camera())
-        # The camera defaults to uncompressed 1080p, which USB 2 carries at 5 fps; 640x480 MJPG runs at 30
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        return cap
+        for _ in range(3):
+            cap = cv2.VideoCapture(find_camera())
+            # The camera defaults to uncompressed 1080p, which USB 2 carries at 5 fps; 640x480 MJPG runs at 30
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            ok, frame = cap.read()
+            # The first open after the previous stream was killed can ignore the settings; opening again works
+            if not ok or frame.shape[1] <= 640:
+                return cap
+            cap.release()
+            time.sleep(1)
+        return cv2.VideoCapture(find_camera())
 
     def __init__(self, max_fps: float = 20.0):
         self.cap = self._open()

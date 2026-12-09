@@ -235,6 +235,16 @@ class CameraReopenTest(unittest.TestCase):
         self.assertEqual(replugged.settings[camera_stream.cv2.CAP_PROP_FRAME_WIDTH], 640)
 
 
+class CameraSizeTest(unittest.TestCase):
+    def test_reopens_when_the_first_open_ignores_the_size(self):
+        stuck = mock.Mock(**{"read.return_value": (True, np.zeros((1080, 1920, 3), np.uint8))})
+        good = FakeCapture()
+        with mock.patch.object(camera_stream.cv2, "VideoCapture", side_effect=[stuck, good]), \
+                mock.patch.object(camera_stream.time, "sleep"):
+            self.assertIs(camera_stream.Camera._open(), good)
+        stuck.release.assert_called_once()
+
+
 class EdgeResendTest(unittest.TestCase):
     def test_failed_alert_is_retried_after_interval(self):
         detector = client.EdgeDetector()
