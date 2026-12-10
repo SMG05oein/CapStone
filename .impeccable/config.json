@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "Back/dashboard.html"
+        ],
+        "createdAt": "2026-12-08T10:40:17.825Z",
+        "reason": "agent: #cam is hidden until JS sets a blob src from GET /api/v1/frame; verified live on the Pi"
+      }
+    ]
+  }
+}

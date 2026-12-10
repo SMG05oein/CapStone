@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>손목 진동 보행 보조 · 데모</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@400;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <a class="skip" href="#main">본문으로</a>
+
+  <header class="chassis" id="top">
+    <div class="chassis__plate">
+      <p class="chassis__meta">WALKING AID · DEMO HOST · <span class="badge-synth">DATASET 더미</span></p>
+      <h1>손목 진동 보행 보조</h1>
+      <p class="chassis__lede">점자 4컷 + 그외 3컷. 이전/다음으로 한 장씩 넘기며 Edge→Pi→진동/안내가 어떻게 보이는지 확인합니다.</p>
+    </div>
+
+    <figure class="viewfinder" aria-labelledby="viewfinder-caption">
+      <div class="viewfinder__stage">
+        <img
+          id="frame-img"
+          class="viewfinder__img"
+          alt="데모 카메라 프레임"
+          width="1280"
+          height="720"
+          decoding="async"
+        />
+        <p class="viewfinder__empty" id="frame-empty">다음을 누르면 dataset 프레임이 여기에 뜹니다</p>
+        <div class="viewfinder__chip" id="frame-chip" hidden>
+          <span id="frame-guide">—</span>
+        </div>
+      </div>
+      <figcaption class="viewfinder__cap" id="viewfinder-caption">
+        <span class="badge-synth">DATASET</span>
+        <span id="frame-caption">점자 4 · 그외 3</span>
+      </figcaption>
+    </figure>
+
+    <div class="bands" aria-live="polite">
+      <section class="band band--hazard" id="band-hazard" data-active="false">
+        <div class="band__head">
+          <span class="band__label">위험 밴드</span>
+          <span class="band__code" id="hazard-code">IDLE</span>
+        </div>
+        <p class="band__body" id="hazard-body">진동 대기</p>
+        <div class="band__meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      </section>
+      <section class="band band--nav" id="band-nav" data-active="false">
+        <div class="band__head">
+          <span class="band__label">안내 밴드</span>
+          <span class="band__code" id="nav-code">HOLD</span>
+        </div>
+        <p class="band__body" id="nav-body">경로 대기</p>
+        <div class="band__meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      </section>
+    </div>
+
+    <div class="ptt">
+      <div class="ptt__row">
+        <button type="button" class="ptt__key ptt__key--ghost" id="prev-btn" disabled>← 이전</button>
+        <button type="button" class="ptt__key" id="next-btn">다음 →</button>
+      </div>
+      <p class="ptt__hint" id="play-status">Pi mock · 대기</p>
+      <p class="ptt__hint" id="frame-pos" aria-live="polite">0 / 7</p>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="axis" id="axis" aria-labelledby="axis-title">
+      <h2 id="axis-title">신호는 한 줄로 갑니다</h2>
+      <p class="axis__lede">축선처럼 단계가 잠긴 뒤에야 다음이 열립니다. 위험과 안내는 절대 같은 채널을 쓰지 않습니다.</p>
+      <ol class="axis__steps">
+        <li class="step" data-step="edge" data-locked="true">
+          <strong>Edge · Jetson</strong>
+          <span>카메라 + YOLO가 장애물을 보고 <code>AlertPayload</code>를 만듭니다.</span>
+        </li>
+        <li class="step" data-step="pi" data-locked="true">
+          <strong>Back · Raspberry Pi</strong>
+          <span>FastAPI가 알림을 받아 손목 진동 세기를 결정합니다.</span>
+        </li>
+        <li class="step" data-step="split" data-locked="true">
+          <strong>채널 분리</strong>
+          <span>진동 = 위험만. Front 글/화살표 = 경로 안내만.</span>
+        </li>
+      </ol>
+    </section>
+
+    <section class="feed" aria-labelledby="feed-title">
+      <div class="feed__head">
+        <h2 id="feed-title">프레임 로그</h2>
+        <p>라벨 <strong>DATASET</strong> — 점자 4 + 그외 3, 수동 스텝 (실시간 Jetson 아님).</p>
+      </div>
+      <ol class="feed__list" id="timeline"></ol>
+    </section>
+
+    <section class="roles" aria-labelledby="roles-title">
+      <h2 id="roles-title">역할 한눈에</h2>
+      <div class="roles__grid">
+        <article>
+          <h3>Jetson Edge</h3>
+          <p>벽전원 카메라. YOLO 감지 후 <code>POST /api/v1/alerts</code>.</p>
+        </article>
+        <article>
+          <h3>Raspberry Pi Back</h3>
+          <p>FastAPI + MariaDB. 진동 제어, 세션 중계.</p>
+        </article>
+        <article>
+          <h3>Phone Front</h3>
+          <p>경로 텍스트·화살표. 위험 진동과는 별도 채널.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>로컬 가상 Pi: <code>python dashboard/mock_pi_host.py</code> → <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a></p>
+  </footer>
+
+  <script src="./app.js" type="module"></script>
+</body>
+</html>
